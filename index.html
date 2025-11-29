@@ -1,0 +1,522 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Bypass.Key Mod Application</title>
+    <script src="https://cdn.tailwindcss.com"></script>
+    <style>
+        body {
+            font-family: 'Inter', sans-serif;
+            background-color: #0f172a; /* Slate 900 */
+            color: #f8fafc;
+            min-height: 100vh;
+            padding: 1rem;
+        }
+        .container {
+            max-width: 600px;
+            margin: 0 auto;
+            background-color: #1e293b; /* Slate 800 */
+            padding: 2rem;
+            border-radius: 1rem;
+            box-shadow: 0 10px 15px -3px rgba(0, 0, 0, 0.5);
+        }
+        input[type="text"], input[type="number"], textarea {
+            background-color: #334155; /* Slate 700 */
+            color: #f8fafc;
+            border: 1px solid #475569; /* Slate 600 */
+            transition: border-color 0.15s;
+        }
+        input:focus, textarea:focus {
+            border-color: #3b82f6; /* Blue 500 */
+            outline: none;
+            box-shadow: 0 0 0 1px #3b82f6;
+        }
+        .chat-messages {
+            height: 350px;
+            overflow-y: auto;
+            background-color: #0f172a; /* Slate 900 */
+            padding: 0.75rem;
+            display: flex;
+            flex-direction: column;
+            margin-bottom: 1rem;
+        }
+        .message-bubble {
+            max-width: 85%;
+            padding: 8px 12px;
+            border-radius: 18px;
+            margin-bottom: 8px;
+            word-wrap: break-word;
+        }
+        /* Applicant's messages (right side) */
+        .applicant-chat-message {
+            background-color: #3b82f6; /* Blue 500 */
+            align-self: flex-end;
+            margin-left: auto;
+            border-bottom-right-radius: 2px;
+        }
+        /* Owner's messages (left side) */
+        .owner-chat-message {
+            background-color: #059669; /* Emerald 600 */
+            align-self: flex-start;
+            margin-right: auto;
+            border-bottom-left-radius: 2px;
+        }
+    </style>
+
+    <script type="module">
+        import { initializeApp } from "https://www.gstatic.com/firebasejs/11.6.1/firebase-app.js";
+        import { getAuth, signInAnonymously, signInWithCustomToken, onAuthStateChanged } from "https://www.gstatic.com/firebasejs/11.6.1/firebase-auth.js";
+        import { getFirestore, doc, setDoc, collection, addDoc, getDoc, serverTimestamp, onSnapshot, query, orderBy, setLogLevel, updateDoc } from "https://www.gstatic.com/firebasejs/11.6.1/firebase-firestore.js";
+
+        // Global variables
+        let db = null;
+        let auth = null;
+        let userId = null;
+        let applicationCode = null;
+        let isApplicationSubmitted = false;
+        let chatUnsubscribe = null;
+
+        // Mandatory Environment Variables
+        const appId = typeof __app_id !== 'undefined' ? __app_id : 'default-app-id';
+        const firebaseConfig = JSON.parse(typeof __firebase_config !== 'undefined' ? __firebase_config : '{}');
+        const authToken = typeof __initial_auth_token !== 'undefined' ? __initial_auth_token : null;
+        
+        // --- Firestore References ---
+        
+        function getApplicationDocRef(appCode) {
+            return doc(db, 'artifacts', appId, 'public', 'data', 'mod_applications', appCode);
+        }
+
+        function getChatCollectionRef(appCode) {
+            const appDocRef = getApplicationDocRef(appCode);
+            return collection(appDocRef, "messages");
+        }
+
+        // --- Utility Functions ---
+
+        function generateUniqueCode() {
+            return Math.random().toString(36).substring(2, 8).toUpperCase();
+        }
+
+        function formatDate(timestamp) {
+            if (!timestamp) return 'N/A';
+            const date = timestamp.toDate ? timestamp.toDate() : new Date(timestamp);
+            return date.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
+        }
+
+        function setView(viewId) {
+            ['application-form', 'chat-view', 'loading-view'].forEach(id => {
+                document.getElementById(id).classList.add('hidden');
+            });
+            document.getElementById(viewId).classList.remove('hidden');
+        }
+
+        // --- Core Functions: Initialization & Auth ---
+
+        async function initializeSystem() {
+            try {
+                setLogLevel('Debug');
+                const app = initializeApp(firebaseConfig);
+                db = getFirestore(app);
+                auth = getAuth(app);
+                
+                // Set initial view to loading
+                setView('loading-view');
+
+                onAuthStateChanged(auth, async (user) => {
+                    if (!user) {
+                        // Applicant signs in anonymously
+                        await signInAnonymously(auth);
+                    }
+                    userId = auth.currentUser?.uid || 'anonymous';
+                    loadApplicationState();
+                });
+                
+            } catch (error) {
+                console.error("Initialization Error:", error);
+                document.getElementById('loading-status').textContent = 'System initialization failed. Check console.';
+            }
+        }
+
+        // --- Application State Management ---
+
+        async function loadApplicationState() {
+            // Check for application code in local storage (simulates persistent session for applicant)
+            applicationCode = localStorage.getItem('mod_app_code');
+
+            if (applicationCode) {
+                document.getElementById('app-code-display').textContent = applicationCode;
+                
+                // Check if the application exists in Firestore
+                const appDoc = await getDoc(getApplicationDocRef(applicationCode));
+                
+                if (appDoc.exists()) {
+                    isApplicationSubmitted = true;
+                    // Pre-fill form (read-only) for confirmation
+                    const data = appDoc.data();
+                    document.getElementById('discordTag').value = data.discordTag;
+                    document.getElementById('age').value = data.age;
+                    document.getElementById('experience').value = data.experience;
+                    document.getElementById('whyMod').value = data.whyMod;
+                    
+                    // Switch to chat view
+                    setView('chat-view');
+                    startChatListener();
+                } else {
+                    // Code exists locally but not in DB (shouldn't happen often, but reset just in case)
+                    localStorage.removeItem('mod_app_code');
+                    applicationCode = generateUniqueCode();
+                    document.getElementById('app-code-display').textContent = applicationCode;
+                    setView('application-form');
+                }
+            } else {
+                // First time user
+                applicationCode = generateUniqueCode();
+                localStorage.setItem('mod_app_code', applicationCode);
+                document.getElementById('app-code-display').textContent = applicationCode;
+                setView('application-form');
+            }
+        }
+
+        async function submitApplication(event) {
+            event.preventDefault();
+
+            const discordTag = document.getElementById('discordTag').value.trim();
+            const age = parseInt(document.getElementById('age').value);
+            const experience = document.getElementById('experience').value.trim();
+            const whyMod = document.getElementById('whyMod').value.trim();
+
+            if (!discordTag || !age || !experience || !whyMod || age < 13) {
+                document.getElementById('form-error').textContent = 'Please fill out all fields correctly (Age must be 13+).';
+                return;
+            }
+            document.getElementById('form-error').textContent = '';
+
+            const appData = {
+                discordTag,
+                age,
+                experience,
+                whyMod,
+                applicantUserId: userId,
+                applicationCode: applicationCode,
+                submittedAt: serverTimestamp(),
+                status: 'pending' 
+            };
+
+            try {
+                // Save the application document
+                await setDoc(getApplicationDocRef(applicationCode), appData);
+                isApplicationSubmitted = true;
+                
+                // Automatically send a greeting message from the applicant
+                await sendMessage(`Hello, I have submitted my application (Code: ${applicationCode})!`, 'applicant');
+                
+                setView('chat-view');
+                startChatListener();
+
+            } catch (error) {
+                console.error("Error submitting application:", error);
+                document.getElementById('form-error').textContent = 'Submission failed. Please try again.';
+            }
+        }
+
+        // --- Chat Functions ---
+
+        function startChatListener() {
+            if (chatUnsubscribe) chatUnsubscribe();
+            
+            const q = query(getChatCollectionRef(applicationCode), orderBy("timestamp", "asc"));
+
+            chatUnsubscribe = onSnapshot(q, (snapshot) => {
+                const messages = [];
+                snapshot.forEach(doc => {
+                    messages.push({ id: doc.id, ...doc.data() }); 
+                });
+                renderChatMessages(messages);
+            }, (error) => {
+                console.error("Error fetching chat messages:", error);
+                document.getElementById('chat-messages').innerHTML = '<div class="text-center text-red-400 p-2">Error loading chat history.</div>';
+            });
+        }
+
+        function renderChatMessages(messages) {
+            const chatBox = document.getElementById('chat-messages');
+            chatBox.innerHTML = '';
+            
+            if (messages.length === 0) {
+                 chatBox.innerHTML = '<div class="text-center text-sm text-gray-500 p-4">Waiting for the owner to respond...</div>';
+                 chatBox.scrollTop = chatBox.scrollHeight;
+                 return;
+            }
+
+            messages.forEach(msg => {
+                const msgElement = document.createElement('div');
+                const isApplicant = msg.sender === 'applicant'; 
+                const isDeleted = msg.isDeleted === true;
+                const isEdited = msg.isEdited === true;
+                
+                msgElement.className = `message-bubble text-white ${isApplicant ? 'applicant-chat-message' : 'owner-chat-message'}`;
+                
+                const timeString = msg.timestamp ? formatDate(msg.timestamp) : 'N/A';
+
+                if (isDeleted) {
+                    msgElement.innerHTML = `
+                        <div class="flex items-center space-x-2 text-gray-400 italic">
+                            <svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" class="text-red-400"><path d="M18 6 6 18"/><path d="m6 6 12 12"/></svg>
+                            <span class="text-sm">Owner deleted this message.</span>
+                        </div>
+                    `;
+                } else {
+                    let content = `<p>${msg.text}</p>`;
+                    if (isEdited) {
+                        content += `<span class="text-xs text-gray-400 block mt-1">(edited)</span>`;
+                    }
+                    content += `<span class="text-xs ${isApplicant ? 'text-gray-400' : 'text-gray-200'} block text-right mt-1">${timeString}</span>`;
+                    msgElement.innerHTML = content;
+                }
+                
+                chatBox.appendChild(msgElement);
+            });
+            chatBox.scrollTop = chatBox.scrollHeight;
+        }
+
+
+        async function handleChatSend(event) {
+            event.preventDefault();
+            const inputField = document.getElementById('chat-input');
+            const text = inputField.value.trim();
+
+            if (!text) return;
+            
+            await sendMessage(text, 'applicant');
+            inputField.value = '';
+        }
+
+        async function sendMessage(text, sender) {
+            if (!db || !applicationCode) return;
+
+            try {
+                const chatRef = getChatCollectionRef(applicationCode);
+                
+                const newMessage = {
+                    text: text,
+                    sender: sender, 
+                    timestamp: serverTimestamp(),
+                    isDeleted: false,
+                    isEdited: false
+                };
+
+                await addDoc(chatRef, newMessage);
+                
+            } catch (error) {
+                console.error("Error sending message:", error);
+            }
+        }
+
+
+        // --- Event Listeners and Setup ---
+
+        window.onload = () => {
+            initializeSystem();
+            document.getElementById('application-form').addEventListener('submit', submitApplication);
+            document.getElementById('chat-form').addEventListener('submit', handleChatSend);
+        };
+    </script>
+</head>
+<body>
+    <div id="loading-view" class="flex flex-col items-center justify-center min-h-[80vh]">
+         <div class="animate-spin rounded-full h-16 w-16 border-t-4 border-b-4 border-indigo-500"></div>
+         <p id="loading-status" class="mt-4 text-white">Loading system and unique application code...</p>
+    </div>
+
+    <!-- --- 1. APPLICATION FORM VIEW --- -->
+    <div id="application-form" class="container hidden">
+        <h1 class="text-4xl font-extrabold text-red-400 mb-2">Bypass.Key Mod Application</h1>
+        <p class="text-sm text-gray-400 mb-6">Your unique code: <span id="app-code-display" class="font-mono text-yellow-400">...</span></p>
+
+        <form id="application-form" class="space-y-4">
+            <div>
+                <label for="discordTag" class="block text-sm font-medium text-gray-300 mb-1">Discord Tag (e.g., User#1234 or @user)</label>
+                <input type="text" id="discordTag" required class="w-full p-3 rounded-lg">
+            </div>
+            
+            <div>
+                <label for="age" class="block text-sm font-medium text-gray-300 mb-1">Age (Must be 13+)</label>
+                <input type="number" id="age" required min="13" class="w-full p-3 rounded-lg">
+            </div>
+
+            <div>
+                <label for="experience" class="block text-sm font-medium text-gray-300 mb-1">Relevant Experience</label>
+                <textarea id="experience" required rows="4" placeholder="How long have you been a moderator? What platforms?" class="w-full p-3 rounded-lg"></textarea>
+            </div>
+            
+            <div>
+                <label for="whyMod" class="block text-sm font-medium text-gray-300 mb-1">Why do you want to be a moderator?</label>
+                <textarea id="whyMod" required rows="4" placeholder="Your motivation and view on what makes a good moderator." class="w-full p-3 rounded-lg"></textarea>
+            </div>
+
+            <p id="form-error" class="text-red-400 text-sm h-5"></p>
+
+            <button type="submit" class="w-full py-3 bg-red-600 text-white font-bold rounded-lg hover:bg-red-700 transition duration-150 shadow-lg">
+                Submit Application and Start Chat
+            </button>
+        </form>
+    </div>
+
+    <!-- --- 2. CHAT VIEW (After Submission) --- -->
+    <div id="chat-view" class="container hidden">
+        <h1 class="text-4xl font-extrabold text-red-400 mb-2">Application Submitted!</h1>
+        <p class="text-sm text-gray-400 mb-6">
+            Your unique code: <span id="app-code-display-chat" class="font-mono text-yellow-400">...</span>
+        </p>
+        
+        <div class="chat-messages" id="chat-messages">
+            <!-- Messages are rendered here -->
+            <div class="text-center text-sm text-gray-500 p-4">Loading chat history...</div>
+        </div>
+
+        <!-- Chat Input -->
+        <form id="chat-form" class="flex space-x-2">
+            <input type="text" id="chat-input" placeholder="Chat with the owner..." required 
+                class="flex-grow p-3 rounded-full bg-slate-700 border border-slate-600 text-white focus:outline-none focus:ring-blue-500">
+            <button type="submit" class="w-10 h-10 bg-blue-600 hover:bg-blue-700 rounded-full flex items-center justify-center transition duration-150">
+                <svg xmlns="http://www.w3.org/2000/svg" width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" class="text-white lucide lucide-send"><line x1="22" y1="2" x2="11" y2="13"/><polygon points="22 2 15 22 11 13 2 9 22 2"/></svg>
+            </button>
+        </form>
+        <p class="text-xs text-gray-500 mt-2 text-center">Your unique code allows you to return to this chat anytime.</p>
+    </div>
+</body>
+</html>
+
+iew-modal').classList.add('flex');
+        }
+
+        window.closePitchView = function() {
+            document.getElementById('pitch-view-modal').classList.add('hidden');
+            document.getElementById('pitch-view-modal').classList.remove('flex');
+        }
+
+        window.viewCode = function(username, code) {
+            document.getElementById('code-username-display').textContent = username;
+            document.getElementById('unique-code-display').textContent = code;
+            document.getElementById('code-view-modal').classList.remove('hidden');
+            document.getElementById('code-view-modal').classList.add('flex');
+        }
+
+        window.closeCodeView = function() {
+            document.getElementById('code-view-modal').classList.add('hidden');
+            document.getElementById('code-view-modal').classList.remove('flex');
+        }
+
+
+        async function attemptOwnerLogin() {
+            const inputCode = document.getElementById('owner-code-input').value;
+            const errorMsg = document.getElementById('owner-error-message');
+
+            if (inputCode === OWNER_CODE) {
+                errorMsg.classList.add('hidden');
+                document.getElementById('owner-login-section').classList.add('hidden');
+                document.getElementById('owner-data-section').classList.remove('hidden');
+                document.getElementById('owner-panel-title').textContent = 'Mod Application List';
+                
+                setupRealtimeApplicationList();
+            } else {
+                errorMsg.textContent = 'Invalid Code. Access Denied.';
+                errorMsg.classList.remove('hidden');
+            }
+        }
+        
+        /**
+         * Sets up the real-time listener for the mod applications collection.
+         */
+        function setupRealtimeApplicationList() {
+            if (!db) {
+                document.getElementById('loading-applications-message').textContent = "Database not initialized. Cannot fetch data.";
+                return;
+            }
+            
+            const listEl = document.getElementById('application-list');
+            const loadingMsg = document.getElementById('loading-applications-message');
+            
+            const collectionPath = `artifacts/${appId}/public/data/${COLLECTION_NAME}`;
+            const q = query(collection(db, collectionPath));
+
+            onSnapshot(q, (snapshot) => {
+                loadingMsg.classList.add('hidden'); 
+                listEl.innerHTML = ''; 
+
+                if (snapshot.empty) {
+                    listEl.innerHTML = '<p class="text-center text-gray-500 p-4">No applications have been submitted yet.</p>';
+                    return;
+                }
+
+                snapshot.forEach((doc) => {
+                    const data = doc.data();
+                    const username = data.username || 'N/A';
+                    const pitch = data.modPitch || 'No pitch provided.';
+                    const clientCode = data.clientCode || 'N/A';
+                    const timestamp = data.timestamp ? new Date(data.timestamp.toDate()).toLocaleString() : 'N/A';
+                    
+                    const itemDiv = document.createElement('div');
+                    // Style is now always grey/hover since there's no verification status on the site anymore
+                    itemDiv.className = `flex flex-col sm:flex-row items-start sm:items-center justify-between p-4 rounded-lg bg-gray-700/50 hover:bg-gray-700 transition duration-150`;
+                    
+                    const safePitch = pitch.replace(/'/g, "\\'");
+
+                    itemDiv.innerHTML = `
+                        <div class="flex flex-col text-sm w-full sm:w-auto sm:flex-grow truncate mb-3 sm:mb-0 sm:mr-4">
+                            <span class="font-bold text-xl text-indigo-300 truncate">${username}
+                                <span class="text-xs font-normal ml-2 py-0.5 px-2 rounded-full bg-yellow-500 text-gray-900">
+                                    Code Assigned
+                                </span>
+                            </span>
+                            <span class="text-xs text-gray-400">Submitted: ${timestamp}</span>
+                            <span class="text-xs text-gray-500 truncate">App ID: ${doc.id}</span>
+                        </div>
+                        <div class="flex space-x-2 w-full sm:w-auto">
+                            <button onclick="viewCode('${username}', '${clientCode}')" class="flex-grow bg-red-500 hover:bg-red-600 text-white font-semibold py-2 px-4 rounded-md text-sm transition duration-200">
+                                Check Code
+                            </button>
+                            <button onclick="viewPitch('${username}', '${safePitch}')" class="flex-grow bg-blue-500 hover:bg-blue-600 text-white font-semibold py-2 px-4 rounded-md text-sm transition duration-200">
+                                View Pitch
+                            </button>
+                            <button onclick="copyToClipboard('${username}')" class="flex-grow bg-green-500 hover:bg-green-600 text-white font-semibold py-2 px-4 rounded-md text-sm transition duration-200">
+                                Copy User
+                            </button>
+                        </div>
+                    `;
+                    listEl.appendChild(itemDiv);
+                });
+            }, (error) => {
+                console.error("Error fetching documents:", error);
+                loadingMsg.textContent = `Error loading data: ${error.message}`;
+                loadingMsg.classList.remove('hidden');
+            });
+        }
+        
+        /**
+         * Copies text content to the clipboard and shows a confirmation message.
+         */
+        window.copyToClipboard = function(text) {
+            const tempInput = document.createElement('textarea');
+            document.body.appendChild(tempInput);
+            tempInput.value = text;
+            tempInput.select();
+            
+            try {
+                document.execCommand('copy'); 
+                showMessage('success', `Copied: ${text}`, false);
+            } catch (err) {
+                console.error('Copy failed:', err);
+                showMessage('error', 'Failed to copy. Please copy manually.', false);
+            }
+            document.body.removeChild(tempInput);
+        }
+
+        // --- INITIALIZATION ---
+        window.onload = initializeFirebase;
+    </script>
+</body>
+</html>
+
